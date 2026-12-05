@@ -35,6 +35,13 @@ application releases.
 - Tool results now carry the harness meter; progress updates follow the one-sentence/finding/blocker
   contract instead of narrating every action.
 
+### Fixed
+
+- `ui_script` accepts both explicit `action` steps and shorthand step objects such as
+  `{"open_app":{"query":"设置"}}`; `open_app` failures now surface instead of being logged as success.
+- The first meter line now falls back to the last prompt token count instead of showing `ctx 0`.
+
+
 ## [1.3.5] - 2026-11-21
 
 ### Fixed

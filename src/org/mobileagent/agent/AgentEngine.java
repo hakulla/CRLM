@@ -366,6 +366,7 @@ final class AgentEngine {
     private long runPromptTokens;
     private long runCompletionTokens;
     private long runCachedTokens;
+    private int lastPromptTokens;
     private long runStartedAtMs;
     private int runToolCalls;
     private String runThinking;
@@ -4118,6 +4119,7 @@ final class AgentEngine {
         failurePolicy.reset();
         workerThread = Thread.currentThread();
         runStartedAtMs = System.currentTimeMillis();
+        lastPromptTokens = 0;
         int steps = 0;
         boolean stopped = false;
         boolean paused = false;
@@ -4384,6 +4386,7 @@ final class AgentEngine {
                 runPromptTokens += result.promptTokens;
                 runCompletionTokens += result.completionTokens;
                 runCachedTokens += result.cachedTokens;
+                lastPromptTokens = result.promptTokens;
                 if (budgetReservation != null && taskBudget != null) {
                     taskBudget.settle(budgetReservation, result.promptTokens,
                             result.completionTokens, result.promptTokens > 0);
@@ -5469,13 +5472,14 @@ final class AgentEngine {
         }
         ContextInfo info = contextInfo();
         int budget = info.budgetTokens > 0 ? info.budgetTokens : contextBudget();
+        int contextUsed = Math.max(info.usedTokens, lastPromptTokens);
         long elapsed = Math.max(0L, System.currentTimeMillis() - runStartedAtMs) / 1000L;
         int planDone = completedPlanSteps();
         int planTotal = conversation == null || conversation.plan == null
                 ? 0 : conversation.plan.length();
         StringBuilder out = new StringBuilder("[meter] turn ")
                 .append(currentStep).append('/').append(maxSteps > 0 ? String.valueOf(maxSteps) : "?")
-                .append(" | ctx ").append(formatTokenCount(info.usedTokens))
+                .append(" | ctx ").append(formatTokenCount(contextUsed))
                 .append('/').append(formatTokenCount(budget))
                 .append(" | in ").append(formatTokenCount(runPromptTokens));
         if (runCachedTokens > 0) out.append(" (cached ").append(formatTokenCount(runCachedTokens)).append(')');
@@ -10537,12 +10541,35 @@ final class AgentEngine {
             }
             String op = step.optString("action",
                     step.optString("op", step.optString("type", ""))).trim().toLowerCase(Locale.ROOT);
+            JSONObject payload = step;
+            String payloadText = "";
+            if (op.isEmpty()) {
+                String[] names = {"tap", "set_text", "scroll", "wait", "global", "open_app", "dump"};
+                for (String name : names) {
+                    if (!step.has(name)) continue;
+                    op = name;
+                    Object value = step.opt(name);
+                    if (value instanceof JSONObject) {
+                        payload = (JSONObject) value;
+                    } else if (value != null) {
+                        payloadText = String.valueOf(value);
+                    }
+                    break;
+                }
+            }
+            if ("back".equals(op) || "home".equals(op) || "recents".equals(op)) {
+                payloadText = op;
+                op = "global";
+            }
+            if (op.isEmpty()) {
+                throw new IllegalArgumentException("unknown action: " + step);
+            }
             try {
                 switch (op) {
                     case "tap": {
-                        String text = step.optString("text", "").trim();
-                        int x = step.optInt("x", Integer.MIN_VALUE);
-                        int y = step.optInt("y", Integer.MIN_VALUE);
+                        String text = payload.optString("text", payloadText).trim();
+                        int x = payload.optInt("x", Integer.MIN_VALUE);
+                        int y = payload.optInt("y", Integer.MIN_VALUE);
                         if (!text.isEmpty()) {
                             service.tapByText(text);
                             log.append("#").append(i + 1).append(" tap ").append(text).append(" ok\n");
@@ -10556,34 +10583,47 @@ final class AgentEngine {
                         break;
                     }
                     case "set_text": {
-                        String target = step.optString("target", "").trim();
-                        String text = step.optString("text", "");
+                        String target = payload.optString("target", payloadText).trim();
+                        String text = payload.optString("text", "");
                         if (target.isEmpty()) throw new IllegalArgumentException("set_text needs target");
                         service.setText(target, text);
                         log.append("#").append(i + 1).append(" set_text ").append(target).append(" ok\n");
                         break;
                     }
                     case "scroll": {
-                        String direction = step.optString("direction", "down").trim();
+                        String direction = payload.optString("direction", payloadText).trim();
+                        if (direction.isEmpty()) direction = "down";
                         service.swipe(direction);
                         log.append("#").append(i + 1).append(" scroll ").append(direction).append(" ok\n");
                         break;
                     }
                     case "wait": {
-                        long ms = Math.max(0L, Math.min(5000L, step.optLong("ms", 300L)));
+                        long ms = payload.optLong("ms", 300L);
+                        if (!payloadText.isEmpty()) {
+                            try { ms = Long.parseLong(payloadText.trim()); } catch (Exception ignored) {}
+                        }
+                        ms = Math.max(0L, Math.min(5000L, ms));
                         Thread.sleep(ms);
                         log.append("#").append(i + 1).append(" wait ").append(ms).append("ms\n");
                         break;
                     }
                     case "global": {
-                        String action = step.optString("action", step.optString("name", "back"));
+                        String action = payload.optString("name",
+                                payload.optString("value", payloadText));
+                        if (action.isEmpty() || "global".equals(action)) {
+                            action = payloadText.isEmpty() ? "back" : payloadText;
+                        }
                         service.globalAction(action);
                         log.append("#").append(i + 1).append(" global ").append(action).append(" ok\n");
                         break;
                     }
                     case "open_app": {
-                        String query = step.optString("query", step.optString("text", "")).trim();
+                        String query = payload.optString("query",
+                                payload.optString("text", payloadText)).trim();
                         String result = openApp(query);
+                        if (result != null && result.contains("\"ok\":false")) {
+                            throw new IllegalStateException(result);
+                        }
                         log.append("#").append(i + 1).append(" open_app ").append(query).append(" ok\n");
                         break;
                     }
