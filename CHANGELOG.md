@@ -17,6 +17,24 @@ application releases.
 
 - General documentation and repository metadata prepared for public distribution.
 
+## [1.3.6] - 2026-11-21
+
+### Added
+
+- A model-visible `[meter]` line on tool results with turn, context/token usage, elapsed time and
+  plan progress.
+- A per-conversation editable working-context file injected into the system prompt, so the model can
+  manage task memory without rewriting the raw transcript.
+- `ui_script`, a batched Android UI action tool for tap/set_text/scroll/wait/global/open_app steps.
+- A Freehand-style minimal prompt profile for frontier models. DeepSeek Flash and smaller models
+  keep the guided prompt by default; the profile can be toggled per model.
+- Per-command timeout and detached-log guidance for long-running shell jobs.
+
+### Changed
+
+- Tool results now carry the harness meter; progress updates follow the one-sentence/finding/blocker
+  contract instead of narrating every action.
+
 ## [1.3.5] - 2026-11-21
 
 ### Fixed

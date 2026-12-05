@@ -6991,6 +6991,17 @@ public class MainActivity extends Activity {
                         }),
                 new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        final boolean[] freehand = {profile.freehand};
+        form.addView(AgentKit.toggleRow(this, "Freehand harness",
+                        "Use a short descriptive runtime prompt for frontier models. Leave off for DeepSeek Flash and smaller models.",
+                        freehand[0], new AgentKit.ToggleHandler() {
+                            @Override
+                            public void onToggle(boolean checked) {
+                                freehand[0] = checked;
+                            }
+                        }),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
+
         final boolean[] thinking = {profile.thinking};
         form.addView(AgentKit.toggleRow(this, "Thinking ability.",
                         "Model supports the reasoning process; no reflection parameters sent after closing",
@@ -7058,6 +7069,7 @@ public class MainActivity extends Activity {
                         parseInt(outputValues[0], profile.maxOutputTokens), 512, 65536);
                 next.tools = tools[0];
                 next.vision = vision[0];
+                next.freehand = freehand[0];
                 next.thinking = thinking[0];
                 next.effort = ModelProfile.normalizeEffort(effortValues[0]);
                 next.protocol = ModelProtocols.normalize(capsProtocolChoice[0]);

@@ -31,7 +31,7 @@ body:
     id: version
     attributes:
       label: CRLM version
-      placeholder: "1.3.5 (148)"
+      placeholder: "1.3.6 (149)"
     validations:
       required: false
   - type: checkboxes

@@ -42,6 +42,7 @@ final class ToolPresentation {
         if ("ui_tap".equals(name)) return "Click Interface";
         if ("ui_set_text".equals(name)) return "Enter Text";
         if ("ui_scroll".equals(name)) return "Slide Interface";
+        if ("ui_script".equals(name)) return "Batch UI Actions";
         if ("system_action".equals(name)) return "System Operations";
         if ("screenshot".equals(name)) return "Screenshot";
         if ("view_image".equals(name)) return "View Pictures";
@@ -163,6 +164,8 @@ final class ToolPresentation {
             keys = new String[]{"query"};
         } else if ("ui_tap".equals(name) || "ui_set_text".equals(name)) {
             keys = new String[]{"target", "text"};
+        } else if ("ui_script".equals(name)) {
+            keys = new String[]{"steps"};
         } else {
             keys = new String[]{"name", "query", "text", "project"};
         }

@@ -17,6 +17,7 @@ final class ModelProfile {
     boolean tools = true;
     boolean vision;
     boolean thinking;
+    boolean freehand;
     String effort = DEFAULT_EFFORT;
     String protocol = ModelProtocols.AUTO;
     int capabilityVersion = CAPABILITY_VERSION;
@@ -51,6 +52,8 @@ final class ModelProfile {
                 || key.contains("glm") || key.contains("kimi-k2")
                 || key.contains("grok") || key.contains("claude")
                 || key.contains("gpt-6") || key.contains("-r1") || key.contains("reason");
+        profile.freehand = key.contains("gpt-6") || key.contains("claude-opus")
+                || key.contains("gemini-4") || key.contains("gemini-3");
         return profile;
     }
 
@@ -67,6 +70,7 @@ final class ModelProfile {
             object.put("tools", tools);
             object.put("vision", vision);
             object.put("thinking", thinking);
+            object.put("freehand", freehand);
             object.put("effort", effort);
             object.put("protocol", protocol);
             object.put("capabilityVersion", capabilityVersion);
@@ -88,6 +92,7 @@ final class ModelProfile {
         profile.tools = object.optBoolean("tools", profile.tools);
         profile.vision = object.optBoolean("vision", profile.vision);
         profile.thinking = object.optBoolean("thinking", profile.thinking);
+        profile.freehand = object.optBoolean("freehand", profile.freehand);
         String effort = object.optString("effort", profile.effort);
         profile.effort = normalizeEffort(effort);
         profile.protocol = ModelProtocols.normalize(

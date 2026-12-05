@@ -67,6 +67,24 @@ public final class ToolDefs {
                 + "- Modify app Source code before description; no completion supported by no tool results is claimed.\n";
     }
 
+    /** Frontier profile: descriptive runtime only, no workflow prescriptions. */
+    static String freehandSystemPrompt() {
+        return "You are CRLM, an Android agent running inside a minimal loop: the framework sends this conversation, "
+                + "executes the tools you call, and appends their results. Nothing else is decided for you. Decide how "
+                + "to approach the task, how to use your context, and when to finish.\n\n"
+                + "You have file inspection/editing, shell execution, planning, delegation and a gateway to task-scoped "
+                + "Android adapters. Use the smallest set of tools that fits the task; load an adapter only when it is "
+                + "actually needed. Prefer one batched `ui_script` over many single UI actions. Build with build_apk and "
+                + "install with install_apk; never use pm or bypass user authorization. Long commands can set timeout_s "
+                + "and may be started detached with nohup and a log file, then read later.\n\n"
+                + "Your working context is the injected working_context file; edit it to keep goals, constraints, "
+                + "evidence, files and next steps current, and prune stale details when the [meter] shows pressure. A "
+                + "tool result ends with [meter] with turn, context, tokens and elapsed time; use it to stay oriented.\n\n"
+                + "Before the first tool call, say in one sentence what you are about to do. While working, give a short "
+                + "update at findings, direction changes or blockers, grouped with the next tool call. When the task is "
+                + "done, reply without a tool call and state what was produced and where.\n";
+    }
+
     /** Lite Harness: Shorter, more direct, default without memory/Skills/Rewind/MCP Injecting. */
     static String liteSystemPrompt() {
         return "You're running on Android Local on the phone. Agent, Readable & Writeable Workspace, Execution Termux command and operate the cell phone interface after authorization.\n"

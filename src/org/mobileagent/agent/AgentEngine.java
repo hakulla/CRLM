@@ -366,6 +366,7 @@ final class AgentEngine {
     private long runPromptTokens;
     private long runCompletionTokens;
     private long runCachedTokens;
+    private long runStartedAtMs;
     private int runToolCalls;
     private String runThinking;
     private String runInput = "";
@@ -555,6 +556,7 @@ final class AgentEngine {
         tools.bindExecutor("ui_set_text", (args, r) -> uiSetText(args.optString("target", ""),
                 args.optString("text", "")));
         tools.bindExecutor("ui_scroll", (args, r) -> uiScroll(args.optString("direction", "down")));
+        tools.bindExecutor("ui_script", (args, r) -> uiScript(args));
         tools.bindExecutor("system_action", (args, r) -> systemAction(args.optString("action", "")));
     }
 
@@ -2197,6 +2199,7 @@ final class AgentEngine {
             tools.add("ui_tap");
             tools.add("ui_set_text");
             tools.add("ui_scroll");
+            tools.add("ui_script");
         }
         if (containsAny(text, "Screenshot", "Screenshot", "screenshot")) {
             tools.add("screenshot");
@@ -2306,7 +2309,7 @@ final class AgentEngine {
                 || containsWord(text, "click") || containsWord(text, "screen");
         if (device) {
             tools.addAll(Arrays.asList("list_apps", "open_app", "ui_tap",
-                    "ui_set_text", "ui_scroll", "system_action", "ui_dump",
+                    "ui_set_text", "ui_scroll", "ui_script", "system_action", "ui_dump",
                     "screenshot", "clipboard_read", "clipboard_write"));
         }
         if (mcp.hasEnabledServers()) {
@@ -3776,6 +3779,49 @@ final class AgentEngine {
                 "http://", "https://", "file://");
     }
 
+    /** Frontier profile: a short descriptive runtime, no prescribed workflow. */
+    private String buildFreehandSystemPrompt(Capabilities.AgentProfile profile,
+                                             ModelProfile modelProfile,
+                                             String activeModel,
+                                             String activeServiceName) {
+        StringBuilder builder = new StringBuilder(ToolDefs.freehandSystemPrompt());
+        builder.append("\n\n[Runtime]\n")
+                .append("- Android device. Workspace: ").append(workspace.label()).append('\n')
+                .append("- Model: ").append(activeModel).append(" via ").append(activeServiceName).append('\n')
+                .append("- Current UI language: ").append(LanguageManager.current(appContext))
+                .append(". Write ask_user questions/options and short user-facing summaries in that language.\n")
+                .append("- Core tools: inspect, edit, run, ask, delegate, update_plan, tool_search, tool_load. ")
+                .append("Load task adapters only when needed; slots are reused automatically.\n")
+                .append("- build_apk and install_apk handle the Android toolchain. Never use pm or bypass authorization. ")
+                .append("For multi-step Android UI, prefer one ui_script batch over repeated single actions.\n")
+                .append("- run accepts timeout_s (max 1800). For long jobs, start detached with ")
+                .append("nohup CMD > LOG 2>&1 & and read LOG later instead of polling.\n");
+        if (!Rootfs.get(appContext).ready()) {
+            builder.append("- The on-device toolchain is not ready yet; explain and retry later if a build is requested.\n");
+        }
+        if (modelProfile != null && !modelProfile.tools) {
+            builder.append("- Tool calls are disabled for this model; answer in text and never invent tool results.\n");
+        }
+        if (modelProfile != null && !modelProfile.vision) {
+            builder.append("- Visual input is disabled for this model; do not pretend to see an image.\n");
+        }
+        builder.append(workingContextSection());
+        builder.append(workingSetSection());
+        String rules = activeCapabilities == null ? "" : activeCapabilities.loadRules();
+        if (rules != null && !rules.trim().isEmpty()) {
+            builder.append("\n\n[User Rules]\n").append(trimForLocal(rules, 800));
+        }
+        if (profile != null && profile.instructions != null
+                && !profile.instructions.trim().isEmpty()) {
+            builder.append("\n\n[Agent Instructions]\n")
+                    .append(trimForLocal(profile.instructions.trim(), 800));
+        }
+        builder.append("\n\n[Meter]\n")
+                .append("- Each tool result ends with [meter] (turn, context, tokens, elapsed, plan). ")
+                .append("Use it to decide when to prune the working context or finish.\n");
+        return builder.toString();
+    }
+
     private String buildSystemPrompt(Capabilities.AgentProfile profile) {
         boolean lite = prefs.liteHarness();
         boolean compact = !lite && (contextBudget() <= 48000
@@ -3792,6 +3838,11 @@ final class AgentEngine {
         }
         String activeServiceName = activeService == null
                 ? activeBase : activeService.displayName();
+        ModelProfile modelProfile = conversation == null ? null
+                : prefs.modelProfile(conversation.baseUrl, conversation.model);
+        if (modelProfile != null && modelProfile.freehand) {
+            return buildFreehandSystemPrompt(profile, modelProfile, activeModel, activeServiceName);
+        }
         StringBuilder builder = new StringBuilder("[Current Run-time]\n")
                 .append("- You're a 'CRLM', Run on Android Local on the phone. Agent Apply,"
                         + "No, it's not. Claude Code, ChatGPT or another desktop client.\n")
@@ -3820,8 +3871,6 @@ final class AgentEngine {
                     .append("- The source session title and source plan are used only for positioning, not for this task; re-tapping of old business tasks is prohibited.\n")
                     .append("- The changes and the means of validation are reported as soon as they are repaired and minimally validated, and the need for extension is not continued.\n");
         }
-        ModelProfile modelProfile = conversation == null ? null
-                : prefs.modelProfile(conversation.baseUrl, conversation.model);
         if (modelProfile != null && !modelProfile.tools) {
             builder.append("- The current model does not enable the tool to be called: it can only be answered by text, and does not forge the tool execution results.\n");
         }
@@ -3859,6 +3908,10 @@ final class AgentEngine {
                     .append("- The tool is immediately stated when time is exceeded or blocked, and the same command is not repeated; the mission centre records the document, heartbeat and pending matters.");
         }
         builder.append("\n\n[Current Workspace]\n").append(workspace.label());
+        builder.append(workingContextSection());
+        builder.append("\n\n[Meter]\n")
+                .append("- Each tool result ends with [meter] (turn, context, tokens, elapsed, plan). ")
+                .append("Use it to decide when to prune the working context or finish.\n");
         if (lite) {
             String rules = activeCapabilities.loadRules();
             if (rules != null && !rules.trim().isEmpty()) {
@@ -4064,6 +4117,7 @@ final class AgentEngine {
         reportedErrors.clear();
         failurePolicy.reset();
         workerThread = Thread.currentThread();
+        runStartedAtMs = System.currentTimeMillis();
         int steps = 0;
         boolean stopped = false;
         boolean paused = false;
@@ -5356,6 +5410,114 @@ final class AgentEngine {
         return cached == null ? new ContextInfo(0, contextBudget(), 0, 0) : cached;
     }
 
+    private File workingContextFile() {
+        String id = conversation == null || conversation.id == null
+                || conversation.id.trim().isEmpty() ? "current" : conversation.id;
+        id = id.replaceAll("[^A-Za-z0-9._-]", "_");
+        File dir = new File(workspace.baseRoot(), ".agent/context");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            return new File(workspace.baseRoot(), ".agent/context-" + id + ".md");
+        }
+        return new File(dir, id + ".md");
+    }
+
+    private String workingContextPath() {
+        String root = workspace.baseRoot().getAbsolutePath();
+        String file = workingContextFile().getAbsolutePath();
+        return file.startsWith(root + File.separator)
+                ? file.substring(root.length() + 1) : file;
+    }
+
+    private String workingContextText() {
+        File file = workingContextFile();
+        try {
+            if (!file.isFile()) {
+                String title = conversation == null ? "" : conversation.title;
+                String template = "# Working Context\n\n## Goal\n"
+                        + (title == null || title.trim().isEmpty() ? "" : "- " + title.trim() + "\n")
+                        + "\n## Constraints\n\n## Plan / Progress\n\n## Evidence\n\n## Files\n\n## Next\n";
+                File parent = file.getParentFile();
+                if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(template.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            String text = new String(readBytes(file, 16000), StandardCharsets.UTF_8).trim();
+            if (text.isEmpty()) return "";
+            if (text.length() > 12000) {
+                text = text.substring(0, 12000) + "\n...[working context truncated; full file: "
+                        + workingContextPath() + "]";
+            }
+            return text;
+        } catch (Exception e) {
+            return "(working context unavailable: " + e.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private String workingContextSection() {
+        return "\n\n[Working Context · editable]\n"
+                + "Path: `" + workingContextPath() + "`\n"
+                + "This is your task-scoped persistent memory. Keep Goal, Constraints, Plan/Progress, "
+                + "Evidence, Files and Next current. Edit it with `edit` when facts change, and prune "
+                + "stale detail when the [meter] shows context pressure.\n"
+                + "<working_context>\n" + workingContextText() + "\n</working_context>";
+    }
+
+    private String harnessMeter() {
+        if (runStartedAtMs <= 0L) {
+            return "";
+        }
+        ContextInfo info = contextInfo();
+        int budget = info.budgetTokens > 0 ? info.budgetTokens : contextBudget();
+        long elapsed = Math.max(0L, System.currentTimeMillis() - runStartedAtMs) / 1000L;
+        int planDone = completedPlanSteps();
+        int planTotal = conversation == null || conversation.plan == null
+                ? 0 : conversation.plan.length();
+        StringBuilder out = new StringBuilder("[meter] turn ")
+                .append(currentStep).append('/').append(maxSteps > 0 ? String.valueOf(maxSteps) : "?")
+                .append(" | ctx ").append(formatTokenCount(info.usedTokens))
+                .append('/').append(formatTokenCount(budget))
+                .append(" | in ").append(formatTokenCount(runPromptTokens));
+        if (runCachedTokens > 0) out.append(" (cached ").append(formatTokenCount(runCachedTokens)).append(')');
+        out.append(" out ").append(formatTokenCount(runCompletionTokens))
+                .append(" | ").append(elapsed / 60).append('m').append(elapsed % 60).append('s');
+        if (planTotal > 0) out.append(" | plan ").append(planDone).append('/').append(planTotal);
+        return out.toString();
+    }
+
+    private static String formatTokenCount(long value) {
+        if (value >= 1000000L) return String.format(Locale.ROOT, "%.1fM", value / 1000000.0);
+        if (value >= 1000L) return String.format(Locale.ROOT, "%.1fK", value / 1000.0);
+        return String.valueOf(value);
+    }
+
+    /** Add one model-visible meter to the last tool result of the outgoing request only. */
+    private void injectMeter(JSONArray history) {
+        String meter = harnessMeter();
+        if (meter.isEmpty() || history == null) return;
+        Log.d("AgentMeter", meter);
+        for (int i = history.length() - 1; i >= 0; i--) {
+            JSONObject message = history.optJSONObject(i);
+            if (message == null) continue;
+            String role = JsonText.string(message, "role");
+            String type = JsonText.string(message, "type");
+            Object content = message.opt("content");
+            boolean target = "tool".equals(role) || "function_call_output".equals(type)
+                    || "tool_result".equals(type);
+            if (!target) continue;
+            if (content instanceof String) {
+                String text = (String) content;
+                if (!text.contains("[meter]")) {
+                    try {
+                        message.put("content", text + "\n\n" + meter);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            return;
+        }
+    }
+
     /**
      * Writes the full transcript, the model-facing message list and the live tool
      * schema to external storage, so a conversation can be inspected without root or
@@ -5779,6 +5941,7 @@ final class AgentEngine {
         if (scrubbed > 0) {
             Log.i("MobileAgent", "request scrubbed secrets in " + scrubbed + " messages");
         }
+        injectMeter(history);
         ContextCompiler.Result compiled = ContextCompiler.compile(history, schemas,
                 budget, reserve, conversation == null ? "" : conversation.contextDigest,
                 ContextCompiler.ESTIMATE);
@@ -7222,6 +7385,7 @@ final class AgentEngine {
             if (containsAny(text, "Click", "tap", "button")) autoAddAdapter("ui_tap");
             if (containsAny(text, "Input", "Fill", "set text")) autoAddAdapter("ui_set_text");
             if (containsAny(text, "Slide", "scroll")) autoAddAdapter("ui_scroll");
+            autoAddAdapter("ui_script");
             if (containsAny(text, "Screenshot", "Screenshot", "screenshot")) autoAddAdapter("screenshot");
         }
         if (containsAny(text, "mcp") && mcp.hasEnabledServers()) autoAddAdapter("mcp_discover");
@@ -7289,6 +7453,7 @@ final class AgentEngine {
             case "open_app": return "Open Application Start app launch";
             case "ui_dump": return "Interface Controls Accessibility ui dump";
             case "ui_tap": return "Click Coordinates tap";
+            case "ui_script": return "Batch UI Actions script tap type scroll wait";
             case "build_apk": return "Build Pack up. apk build Compile";
             case "install_apk": return "Install apk install";
             case "termux_run": return "termux python node git pkg Package management Advanced";
@@ -7769,6 +7934,7 @@ final class AgentEngine {
         }
         if (("open_app".equals(key) || "ui_dump".equals(key) || "ui_tap".equals(key)
                 || "ui_set_text".equals(key) || "ui_scroll".equals(key)
+                || "ui_script".equals(key)
                 || "system_action".equals(key) || "list_apps".equals(key)
                 || "screenshot".equals(key) || key.startsWith("clipboard_"))
                 && !prefs.allowDeviceControl()) {
@@ -10337,6 +10503,119 @@ final class AgentEngine {
             return okJson("Clicked on coordinates:" + x + "," + y);
         }
         return errorJson("Please provide text or x/y");
+    }
+
+    private String uiScript(JSONObject args) throws Exception {
+        AgentAccessibilityService service = requireAccessibility();
+        JSONArray steps = args.optJSONArray("steps");
+        if (steps == null) {
+            String raw = args.optString("steps", "").trim();
+            if (raw.startsWith("[")) {
+                try {
+                    steps = new JSONArray(raw);
+                } catch (Exception e) {
+                    return errorJson("ui_script steps is not valid JSON: " + e.getMessage());
+                }
+            }
+        }
+        if (steps == null || steps.length() == 0) {
+            return errorJson("ui_script needs a non-empty JSON array in steps");
+        }
+        int limit = Math.min(20, steps.length());
+        long timeoutMs = Math.max(1000, Math.min(60000, args.optLong("timeout_ms", 30000L)));
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        StringBuilder log = new StringBuilder();
+        int completed = 0;
+        for (int i = 0; i < limit; i++) {
+            if (System.currentTimeMillis() > deadline) {
+                log.append("#").append(i + 1).append(" timeout before executing\n");
+                break;
+            }
+            JSONObject step = steps.optJSONObject(i);
+            if (step == null) {
+                continue;
+            }
+            String op = step.optString("action",
+                    step.optString("op", step.optString("type", ""))).trim().toLowerCase(Locale.ROOT);
+            try {
+                switch (op) {
+                    case "tap": {
+                        String text = step.optString("text", "").trim();
+                        int x = step.optInt("x", Integer.MIN_VALUE);
+                        int y = step.optInt("y", Integer.MIN_VALUE);
+                        if (!text.isEmpty()) {
+                            service.tapByText(text);
+                            log.append("#").append(i + 1).append(" tap ").append(text).append(" ok\n");
+                        } else if (x != Integer.MIN_VALUE && y != Integer.MIN_VALUE) {
+                            service.tapAt(x, y);
+                            log.append("#").append(i + 1).append(" tap ").append(x)
+                                    .append(',').append(y).append(" ok\n");
+                        } else {
+                            throw new IllegalArgumentException("tap needs text or x/y");
+                        }
+                        break;
+                    }
+                    case "set_text": {
+                        String target = step.optString("target", "").trim();
+                        String text = step.optString("text", "");
+                        if (target.isEmpty()) throw new IllegalArgumentException("set_text needs target");
+                        service.setText(target, text);
+                        log.append("#").append(i + 1).append(" set_text ").append(target).append(" ok\n");
+                        break;
+                    }
+                    case "scroll": {
+                        String direction = step.optString("direction", "down").trim();
+                        service.swipe(direction);
+                        log.append("#").append(i + 1).append(" scroll ").append(direction).append(" ok\n");
+                        break;
+                    }
+                    case "wait": {
+                        long ms = Math.max(0L, Math.min(5000L, step.optLong("ms", 300L)));
+                        Thread.sleep(ms);
+                        log.append("#").append(i + 1).append(" wait ").append(ms).append("ms\n");
+                        break;
+                    }
+                    case "global": {
+                        String action = step.optString("action", step.optString("name", "back"));
+                        service.globalAction(action);
+                        log.append("#").append(i + 1).append(" global ").append(action).append(" ok\n");
+                        break;
+                    }
+                    case "open_app": {
+                        String query = step.optString("query", step.optString("text", "")).trim();
+                        String result = openApp(query);
+                        log.append("#").append(i + 1).append(" open_app ").append(query).append(" ok\n");
+                        break;
+                    }
+                    case "dump": {
+                        String dump = service.dumpUi();
+                        log.append("#").append(i + 1).append(" dump ")
+                                .append(dump.length()).append(" chars\n");
+                        break;
+                    }
+                    default:
+                        throw new IllegalArgumentException("unknown action: " + op);
+                }
+                completed++;
+            } catch (Exception e) {
+                log.append("#").append(i + 1).append(" ").append(op).append(" failed: ")
+                        .append(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                        .append('\n');
+                String ui = "";
+                try {
+                    ui = limit(service.dumpUi(), 6000);
+                } catch (Exception ignored) {
+                }
+                return errorJson(log + "\nFinal UI:\n" + ui);
+            }
+        }
+        String ui = "";
+        try {
+            ui = limit(service.dumpUi(), 8000);
+        } catch (Exception e) {
+            log.append("final UI unavailable: ").append(e.getMessage()).append('\n');
+        }
+        return okJson(log + "\nFinal UI:\n" + ui);
     }
 
     private String uiSetText(String target, String text) throws Exception {
