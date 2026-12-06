@@ -3262,6 +3262,9 @@ public class MainActivity extends Activity {
         if (Conversation.APPROVAL_READONLY.equals(mode)) {
             return "Read-only Mode";
         }
+        if (Conversation.APPROVAL_PLAN.equals(mode)) {
+            return "Plan Mode";
+        }
         return "Automatic approval";
     }
 
@@ -3310,6 +3313,9 @@ public class MainActivity extends Activity {
         addModeRow(panel, dialog, Conversation.APPROVAL_READONLY, "Read-only Mode",
                 "Read only workspaces and models; do not write files, do not execute commands, do not operate interfaces, and do not read screens or clipboards.", "ic_lock",
                 current.equals(Conversation.APPROVAL_READONLY));
+        addModeRow(panel, dialog, Conversation.APPROVAL_PLAN, "Plan Mode",
+                "Read-only planning: inspect and research, but no writes, commands, installs or device changes until you exit plan mode.",
+                "ic_grid", current.equals(Conversation.APPROVAL_PLAN));
         TextView modeHint = AgentKit.hint(this,
                 "Asking for permission to choose 'Always Allow' Session Settings → Tool Authorization Clear.");
         modeHint.setPadding(dp(18), dp(10), dp(18), 0);
@@ -3345,6 +3351,7 @@ public class MainActivity extends Activity {
         ImageView icon = vectorIcon(iconName,
                 Conversation.APPROVAL_ASK.equals(mode) ? Color.rgb(232, 188, 92)
                         : Conversation.APPROVAL_READONLY.equals(mode)
+                        || Conversation.APPROVAL_PLAN.equals(mode)
                         ? Color.rgb(255, 148, 98) : MUTED);
         iconBox.addView(icon, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
         row.addView(iconBox, iconSize(dp(36), dp(12)));

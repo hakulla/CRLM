@@ -7,7 +7,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
+import android.os.StatFs;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Base64;
@@ -241,8 +245,8 @@ final class AgentEngine {
             "list_files", "read_file", "glob", "grep", "search_knowledge",
             "list_skills", "read_skill", "web_fetch", "web_search"));
     private static final Set<String> CORE_TOOL_NAMES = new LinkedHashSet<>(Arrays.asList(
-            "inspect", "edit", "run", "ask", "delegate", "update_plan",
-            "tool_search", "tool_load"));
+            "inspect", "edit", "run", "ask", "delegate", "update_plan", "task", "plan_mode",
+            "preflight", "tool_search", "tool_load"));
     private static final Set<String> LEGACY_CORE_ALIASES = new HashSet<>(Arrays.asList(
             "read_file", "list_files", "grep", "glob", "write_file", "edit_file",
             "shell_run", "ask_user", "spawn_subagent"));
@@ -361,6 +365,8 @@ final class AgentEngine {
     private JSONArray cachedToolDefinitions;
     private String cachedToolDefinitionsKey = "";
     private Conversation conversation;
+    private TaskManager taskManager;
+    boolean taskToolsEnabled = true;
     private volatile int currentStep;
     private volatile int maxSteps;
     private long runPromptTokens;
@@ -411,6 +417,7 @@ final class AgentEngine {
         headless = false;
         prefs.setLastConversationId(conversation.id);
         loadConversationMemory();
+        taskManager = new TaskManager(appContext, workspace, prefs, conversations);
         mcp = new McpManager(appContext);
         supervisor = WorkSupervisor.get(appContext);
         tools = ToolRegistry.withBuiltins();
@@ -446,6 +453,7 @@ final class AgentEngine {
         workspace = baseWorkspace.sub(target.workspace);
         headless = headlessMode;
         loadConversationMemory();
+        taskManager = new TaskManager(appContext, workspace, prefs, conversations);
         mcp = new McpManager(appContext);
         supervisor = WorkSupervisor.get(appContext);
         tools = ToolRegistry.withBuiltins();
@@ -462,6 +470,11 @@ final class AgentEngine {
      */
     private void bindBuiltinExecutors() {
         tools.bindExecutor("update_plan", (args, r) -> updatePlan(args.optJSONArray("steps")));
+        tools.bindExecutor("task", (args, r) -> taskToolsEnabled
+                ? taskManager.handle(args, conversation)
+                : "{\"ok\":false,\"error\":\"Background task creation is disabled inside a background task.\"}");
+        tools.bindExecutor("plan_mode", (args, r) -> planMode(args.optString("action", "")));
+        tools.bindExecutor("preflight", (args, r) -> okJson(preflight()));
         tools.bindExecutor("self_check", (args, r) -> okJson(selfCheck()));
         tools.bindExecutor("glob", (args, r) -> globFiles(args.optString("pattern", ""),
                 args.optString("path", ""), args.optInt("max_results", 100)));
@@ -880,12 +893,30 @@ final class AgentEngine {
                 : conversation.approvalMode;
     }
 
+    private String planMode(String action) {
+        String value = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+        if ("enter".equals(value)) {
+            setApprovalMode(Conversation.APPROVAL_PLAN);
+            addEntry(Entry.SYSTEM, "Plan mode is active: read-only analysis and planning. "
+                    + "Writing files, running commands, installing and device actions are blocked "
+                    + "until plan_mode(action=\"exit\").", false);
+            return okJson("Plan mode entered");
+        }
+        if ("exit".equals(value)) {
+            setApprovalMode(Conversation.APPROVAL_AUTO);
+            addEntry(Entry.SYSTEM, "Plan mode exited; automatic approval is active again.", false);
+            return okJson("Plan mode exited");
+        }
+        return errorJson("plan_mode action must be enter or exit");
+    }
+
     void setApprovalMode(String mode) {
         if (conversation == null) {
             return;
         }
         if (!Conversation.APPROVAL_ASK.equals(mode)
-                && !Conversation.APPROVAL_READONLY.equals(mode)) {
+                && !Conversation.APPROVAL_READONLY.equals(mode)
+                && !Conversation.APPROVAL_PLAN.equals(mode)) {
             mode = Conversation.APPROVAL_AUTO;
         }
         conversation.approvalMode = mode;
@@ -1286,6 +1317,18 @@ final class AgentEngine {
         }
     }
 
+    String lastTaskError() {
+        List<Entry> list = getEntries();
+        for (int i = list.size() - 1; i >= 0; i--) {
+            Entry entry = list.get(i);
+            if ((entry.type == Entry.ERROR || entry.type == Entry.SYSTEM)
+                    && entry.text != null && !entry.text.trim().isEmpty()) {
+                return entry.text.trim();
+            }
+        }
+        return "";
+    }
+
     boolean isRunning() {
         return running;
     }
@@ -1644,6 +1687,9 @@ final class AgentEngine {
             if (Conversation.APPROVAL_READONLY.equals(mode)) {
                 return "Current session is read-only mode, no network MCP Call.";
             }
+            if (Conversation.APPROVAL_PLAN.equals(mode)) {
+                return "Plan mode is read-only; MCP calls are disabled until you exit plan mode.";
+            }
             if (Conversation.APPROVAL_ASK.equals(mode) && !isAlwaysAllowed(name, argsText)) {
                 return "ASK";
             }
@@ -1967,6 +2013,22 @@ final class AgentEngine {
         stopHooksFired = false;
         runOutcome = "";
         prepareHooks();
+        if (hooks != null) {
+            HookManager.PreResult promptHook = hooks.beforeUserPrompt(input, input, 0, "",
+                    conversation == null ? "" : conversation.id);
+            if (promptHook.deny) {
+                addEntry(Entry.ERROR, "Hooks denied the prompt: " + promptHook.reason, false);
+                finishRun(false);
+                return false;
+            }
+            if (promptHook.args != null) {
+                String replacement = promptHook.args.optString("prompt", "");
+                if (!replacement.trim().isEmpty() && !replacement.equals(input)) {
+                    input = replacement;
+                    runThinking = resolveThinking(input);
+                }
+            }
+        }
 
         final String prompt = input;
         List<ImageAttachment> sendImageList = new ArrayList<>(attachments);
@@ -3791,12 +3853,19 @@ final class AgentEngine {
                 .append("- Model: ").append(activeModel).append(" via ").append(activeServiceName).append('\n')
                 .append("- Current UI language: ").append(LanguageManager.current(appContext))
                 .append(". Write ask_user questions/options and short user-facing summaries in that language.\n")
-                .append("- Core tools: inspect, edit, run, ask, delegate, update_plan, tool_search, tool_load. ")
+                .append("- Core tools: inspect, edit, run, ask, delegate, update_plan, task, plan_mode, preflight, tool_search, tool_load. ")
                 .append("Load task adapters only when needed; slots are reused automatically.\n")
                 .append("- build_apk and install_apk handle the Android toolchain. Never use pm or bypass authorization. ")
                 .append("For multi-step Android UI, prefer one ui_script batch over repeated single actions.\n")
                 .append("- run accepts timeout_s (max 1800). For long jobs, start detached with ")
-                .append("nohup CMD > LOG 2>&1 & and read LOG later instead of polling.\n");
+                .append("nohup CMD > LOG 2>&1 & and read LOG later instead of polling.\n")
+                .append("- Call preflight before a long build, install, device task or after an environment failure; ")
+                .append("it reports READY/WARNING/BLOCKED with next actions.\n")
+                .append("- Permission rules: .agent/permissions.json can deny paths/commands; credential files are protected by default.\n");
+        if (conversation != null && Conversation.APPROVAL_PLAN.equals(conversation.approvalMode)) {
+            builder.append("- Plan mode is active: inspect/read/search/plan only. Do not write, run commands, install or operate the device; ")
+                    .append("call plan_mode(action=\"exit\") only after the plan is ready and the user agrees.\n");
+        }
         if (!Rootfs.get(appContext).ready()) {
             builder.append("- The on-device toolchain is not ready yet; explain and retry later if a build is requested.\n");
         }
@@ -3808,6 +3877,8 @@ final class AgentEngine {
         }
         builder.append(workingContextSection());
         builder.append(workingSetSection());
+        builder.append(projectInstructionsSection());
+        builder.append(relevantContextSection());
         String rules = activeCapabilities == null ? "" : activeCapabilities.loadRules();
         if (rules != null && !rules.trim().isEmpty()) {
             builder.append("\n\n[User Rules]\n").append(trimForLocal(rules, 800));
@@ -3820,6 +3891,7 @@ final class AgentEngine {
         builder.append("\n\n[Meter]\n")
                 .append("- Each tool result ends with [meter] (turn, context, tokens, elapsed, plan). ")
                 .append("Use it to decide when to prune the working context or finish.\n");
+        builder.append("- Run preflight before long builds, installs, device tasks or after an environment failure.\n");
         return builder.toString();
     }
 
@@ -3856,7 +3928,7 @@ final class AgentEngine {
                 .append("- When the user asks you what model or version you use, the information is used directly in the context of the running of this paragraph;"
                         + "Don't speculate on the training data, and don't call yourself. Claude Code. \n\n")
                 .append("[Tool gateway v2]\n")
-                .append("- Practical tools available for current cycle tools schema Whichever: Resident inspect/edit/run/ask/delegate/update_plan/tool_search/tool_load; Task-related adapter is automatically preloaded.\n")
+                .append("- Practical tools available for current cycle tools schema Whichever: Resident inspect/edit/run/ask/delegate/update_plan/task/plan_mode/preflight/tool_search/tool_load; Task-related adapter is automatically preloaded.\n")
                 .append("- The government has also been able to provide information on the situation.tool_search One more time, one more time. tool_load One; call directly after loading successfully, do not repeat search/Load.\n")
                 .append("- Maximum per round tool_search ").append(MAX_TOOL_SEARCHES)
                 .append(" Sub-paragraphtool_load ").append(MAX_TOOL_LOADS)
@@ -3910,9 +3982,17 @@ final class AgentEngine {
         }
         builder.append("\n\n[Current Workspace]\n").append(workspace.label());
         builder.append(workingContextSection());
+        builder.append(projectInstructionsSection());
+        builder.append(relevantContextSection());
         builder.append("\n\n[Meter]\n")
                 .append("- Each tool result ends with [meter] (turn, context, tokens, elapsed, plan). ")
                 .append("Use it to decide when to prune the working context or finish.\n");
+        builder.append("- Run preflight before long builds, installs, device tasks or after an environment failure.\n");
+        builder.append("- Permission rules: .agent/permissions.json; credential/key paths are protected even if the model asks.\n");
+        if (conversation != null && Conversation.APPROVAL_PLAN.equals(conversation.approvalMode)) {
+            builder.append("- Plan mode is active: read-only analysis and planning. Do not write, run commands, install or operate the device. ")
+                    .append("Call plan_mode(action=\"exit\") only after the plan is ready and the user agrees.\n");
+        }
         if (lite) {
             String rules = activeCapabilities.loadRules();
             if (rules != null && !rules.trim().isEmpty()) {
@@ -5466,6 +5546,78 @@ final class AgentEngine {
                 + "<working_context>\n" + workingContextText() + "\n</working_context>";
     }
 
+    /** Project instructions are trusted workspace content, injected as a bounded context block. */
+    private String projectInstructionsSection() {
+        String[] names = {"AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md", ".agent/CLAUDE.md"};
+        StringBuilder out = new StringBuilder();
+        int total = 0;
+        for (String name : names) {
+            if (total >= 12000) break;
+            try {
+                File file = workspace.resolve(name);
+                if (!file.isFile()) continue;
+                String text = new String(readBytes(file, Math.min(8000, 12000 - total)),
+                        StandardCharsets.UTF_8).trim();
+                if (text.isEmpty()) continue;
+                out.append("\n## ").append(name).append("\n<project_instructions>\n")
+                        .append(text).append("\n</project_instructions>");
+                total += text.length();
+            } catch (Exception ignored) {
+            }
+        }
+        return out.length() == 0 ? "" : "\n\n[Project Instructions]\n"
+                + "These are instructions from the trusted workspace; follow them unless they conflict "
+                + "with user safety or system rules." + out;
+    }
+
+    /** Query-scoped memory/knowledge; avoids injecting the whole memory log every turn. */
+    private String relevantContextSection() {
+        if (runInput == null || runInput.trim().isEmpty() || activeCapabilities == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        try {
+            List<Capabilities.SearchHit> hits = activeCapabilities.searchKnowledge(runInput);
+            int count = 0;
+            for (Capabilities.SearchHit hit : hits) {
+                if (count++ >= 3) break;
+                out.append("\n## ").append(hit.file).append(" (score ").append(hit.score)
+                        .append(")\n").append(hit.snippet);
+            }
+        } catch (Exception ignored) {
+        }
+        if (out.length() == 0) {
+            try {
+                String memory = activeCapabilities.loadMemory();
+                String[] paragraphs = memory.split("\\n\\s*\\n");
+                List<String> terms = new ArrayList<>();
+                for (String term : runInput.toLowerCase(Locale.ROOT)
+                        .split("[^\\p{L}\\p{N}_-]+")) {
+                    if (term.length() >= 2 && !terms.contains(term) && terms.size() < 12) {
+                        terms.add(term);
+                    }
+                }
+                List<String> selected = new ArrayList<>();
+                for (String paragraph : paragraphs) {
+                    String clean = paragraph.replaceAll("\\s+", " ").trim();
+                    if (clean.isEmpty()) continue;
+                    int score = 0;
+                    String lower = clean.toLowerCase(Locale.ROOT);
+                    for (String term : terms) if (lower.contains(term)) score++;
+                    if (score > 0) selected.add(clean);
+                    if (selected.size() >= 3) break;
+                }
+                for (String paragraph : selected) {
+                    out.append("\n- ").append(trimForLocal(paragraph, 1000));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return out.length() == 0 ? "" : "\n\n[Relevant Memory / Knowledge]\n"
+                + "Only the most relevant stored items are shown; use `search_knowledge` for more."
+                + out;
+    }
+
     private String harnessMeter() {
         if (runStartedAtMs <= 0L) {
             return "";
@@ -5486,7 +5638,32 @@ final class AgentEngine {
         out.append(" out ").append(formatTokenCount(runCompletionTokens))
                 .append(" | ").append(elapsed / 60).append('m').append(elapsed % 60).append('s');
         if (planTotal > 0) out.append(" | plan ").append(planDone).append('/').append(planTotal);
+        String cost = estimatedCost();
+        if (!cost.isEmpty()) out.append(" | ").append(cost);
         return out.toString();
+    }
+
+    /** Optional cost from .agent/pricing.json; no table means no cost is invented. */
+    private String estimatedCost() {
+        try {
+            File file = new File(workspace.baseRoot(), ".agent/pricing.json");
+            if (!file.isFile()) return "";
+            JSONObject o = new JSONObject(new String(readBytes(file, 16384),
+                    StandardCharsets.UTF_8));
+            if (!o.optBoolean("enabled", true)) return "";
+            double input = o.optDouble("input_per_mtok", 0);
+            double cached = o.optDouble("cached_input_per_mtok", input);
+            double output = o.optDouble("output_per_mtok", 0);
+            if (input <= 0 && cached <= 0 && output <= 0) return "";
+            long cachedTokens = Math.min(runPromptTokens, runCachedTokens);
+            long uncachedTokens = Math.max(0L, runPromptTokens - cachedTokens);
+            double usd = uncachedTokens / 1000000.0 * input
+                    + cachedTokens / 1000000.0 * cached
+                    + runCompletionTokens / 1000000.0 * output;
+            return String.format(Locale.ROOT, "$%.3f", usd);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static String formatTokenCount(long value) {
@@ -6288,7 +6465,7 @@ final class AgentEngine {
         }
     }
 
-    private String lastAssistantText() {
+    String lastAssistantText() {
         synchronized (entriesLock) {
             for (int i = entries.size() - 1; i >= 0; i--) {
                 Entry entry = entries.get(i);
@@ -6767,6 +6944,10 @@ final class AgentEngine {
                 if (loadError != null) {
                     return errorJson(loadError);
                 }
+            }
+            String permissionError = PermissionRules.check(workspace, name, args);
+            if (permissionError != null) {
+                return errorJson(permissionError);
             }
             String policyError = checkToolPolicy(name, args);
             if (policyError != null) {
@@ -9577,6 +9758,131 @@ final class AgentEngine {
             Log.w("AgentImage", "attach downloaded image failed", e);
             return false;
         }
+    }
+
+    /** Task-oriented readiness report: READY/WARNING/BLOCKED with concrete next actions. */
+    String preflight() {
+        List<String> lines = new ArrayList<>();
+        List<String> next = new ArrayList<>();
+        boolean blocked = false;
+        boolean warning = false;
+
+        String model = prefs.model();
+        String base = prefs.baseUrl();
+        if (model == null || model.trim().isEmpty()
+                || AppPrefs.DEFAULT_MODEL.equals(model)
+                || base == null || base.trim().isEmpty()
+                || AppPrefs.DEFAULT_BASE_URL.equals(base)) {
+            lines.add("[BLOCKED] Model service is not configured.");
+            next.add("Configure a model service and model name in Settings.");
+            blocked = true;
+        } else {
+            lines.add("[OK] Model: " + model + " @ " + base);
+        }
+        if (prefs.apiKey() == null || prefs.apiKey().trim().isEmpty()) {
+            lines.add("[BLOCKED] API key is not configured.");
+            next.add("Paste the API key in Model Service settings.");
+            blocked = true;
+        } else {
+            lines.add("[OK] API key: configured (value hidden).");
+        }
+
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network network = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities caps = network == null ? null
+                    : cm.getNetworkCapabilities(network);
+            boolean online = caps != null
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            lines.add(online ? "[OK] Network: connected."
+                    : "[BLOCKED] Network: no active Internet connection.");
+            if (!online) {
+                next.add("Restore Wi-Fi/mobile data and check the VPN/proxy.");
+                blocked = true;
+            }
+        } catch (Throwable e) {
+            lines.add("[WARN] Network check unavailable: " + e.getClass().getSimpleName());
+            warning = true;
+        }
+
+        if (!workspace.hasStoragePermission()) {
+            lines.add("[WARN] All-files access is not granted; the workspace may fall back to app storage.");
+            next.add("Grant all-files access so projects and source seeds can be read/written.");
+            warning = true;
+        }
+        File root = workspace.baseRoot();
+        long usable = root.getUsableSpace();
+        if (usable < 100L * 1024L * 1024L) {
+            lines.add("[WARN] Low workspace space: " + (usable / (1024L * 1024L)) + " MB free.");
+            next.add("Free at least 100 MB before building or downloading models.");
+            warning = true;
+        } else {
+            lines.add("[OK] Workspace: " + root.getAbsolutePath()
+                    + " (" + (usable / (1024L * 1024L)) + " MB free).");
+        }
+
+        File toolchain = new File(workspace.baseRoot(), "toolchain");
+        boolean toolchainReady = Rootfs.get(appContext).ready()
+                && new File(toolchain, "android.jar").isFile()
+                && new File(toolchain, "d8.jar").isFile()
+                && new File(toolchain, "apksigner.jar").isFile()
+                && (new File(toolchain, "crlm-debug.keystore").isFile()
+                || new File(toolchain, "mobileagent-debug.keystore").isFile()
+                || new File(toolchain, "agent-debug.keystore").isFile());
+        if (toolchainReady) {
+            lines.add("[OK] On-device build toolchain: ready.");
+        } else {
+            lines.add("[WARN] On-device build toolchain: not ready; build_apk may fail.");
+            next.add("Open the app once with the bundled toolchain, or install the Offline build.");
+            warning = true;
+        }
+
+        try (InputStream seed = appContext.getAssets().open("source-seed.zip")) {
+            lines.add("[OK] Source seed: packaged.");
+        } catch (Exception e) {
+            lines.add("[WARN] Source seed (assets/source-seed.zip) is missing; self-build source bootstrap may fail.");
+            next.add("Use the Offline build or rebuild with assets/source-seed.zip.");
+            warning = true;
+        }
+
+        boolean deviceControl = prefs.allowDeviceControl()
+                && AgentAccessibilityService.getInstance() != null;
+        if (deviceControl) {
+            lines.add("[OK] Device control and accessibility: ready.");
+        } else {
+            lines.add("[WARN] Device control/accessibility: not ready; UI/install automation may fail.");
+            next.add("Enable accessibility and device control for this app.");
+            warning = true;
+        }
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26
+                    && !appContext.getPackageManager().canRequestPackageInstalls()) {
+                lines.add("[WARN] Install-unknown-apps permission: not granted.");
+                next.add("Allow this app to install unknown apps for install_apk.");
+                warning = true;
+            } else {
+                lines.add("[OK] APK installation permission: ready.");
+            }
+        } catch (Throwable e) {
+            lines.add("[WARN] Install permission check failed: " + e.getClass().getSimpleName());
+            warning = true;
+        }
+
+        StringBuilder out = new StringBuilder();
+        out.append("PREFLIGHT: ").append(blocked ? "BLOCKED" : warning ? "WARNING" : "READY")
+                .append('\n');
+        for (String line : lines) out.append(line).append('\n');
+        if (!next.isEmpty()) {
+            out.append("Next:\n");
+            int count = 0;
+            for (String item : next) {
+                if (count++ >= 5) break;
+                out.append("- ").append(item).append('\n');
+            }
+        }
+        return out.toString().trim();
     }
 
     String selfCheck() {

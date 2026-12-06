@@ -17,6 +17,24 @@ application releases.
 
 - General documentation and repository metadata prepared for public distribution.
 
+## [1.3.7] - 2026-11-21
+
+### Added
+
+- Background task manager exposed through the `task` tool: headless agent tasks and shell jobs with
+  list/get/output/stop/update, persisted task records and logs.
+- `preflight` readiness report for model/key/network, toolchain/source seed, storage, accessibility,
+  device control and install permission.
+- Workspace permission rules (`.agent/permissions.json`) plus built-in protection for credential and
+  key paths.
+- Enforced Plan mode (`plan_mode enter/exit`) and a Plan row in the run-mode sheet.
+- Project instruction discovery (AGENTS.md / CLAUDE.md) and query-scoped relevant memory/knowledge.
+- `user_prompt_submit` hooks and optional cost estimates from `.agent/pricing.json`.
+
+### Changed
+
+- Tool results and plan-mode system entries now surface the new readiness/permission/task guidance.
+
 ## [1.3.6] - 2026-11-21
 
 ### Added

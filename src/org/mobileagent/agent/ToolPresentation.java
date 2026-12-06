@@ -16,6 +16,9 @@ final class ToolPresentation {
         if ("tool_search".equals(name)) return "Search Tool";
         if ("tool_load".equals(name)) return "Loading Tool";
         if ("update_plan".equals(name)) return "Update the plan";
+        if ("task".equals(name)) return "Background Task";
+        if ("plan_mode".equals(name)) return "Plan Mode";
+        if ("preflight".equals(name)) return "Preflight Check";
         if ("glob".equals(name)) return "Find Files";
         if ("grep".equals(name)) return "Search Code";
         if ("edit_file".equals(name)) return "Edit File";
@@ -79,7 +82,7 @@ final class ToolPresentation {
                 || "tool_search".equals(name) || "tool_load".equals(name)) {
             return "ic_sparkle";
         }
-        if ("update_plan".equals(name)) return "ic_grid";
+        if ("update_plan".equals(name) || "plan_mode".equals(name)) return "ic_grid";
         if ("glob".equals(name) || "grep".equals(name) || "edit_file".equals(name)
                 || "clipboard_read".equals(name) || "clipboard_write".equals(name)
                 || "web_fetch".equals(name) || "web_search".equals(name)
@@ -93,7 +96,8 @@ final class ToolPresentation {
             return "ic_archive";
         }
         if ("termux_run".equals(name) || "build_apk".equals(name)
-                || "install_apk".equals(name)) {
+                || "install_apk".equals(name) || "task".equals(name)
+                || "preflight".equals(name)) {
             return "ic_terminal";
         }
         if ("list_files".equals(name) || "read_file".equals(name)
@@ -147,6 +151,8 @@ final class ToolPresentation {
             keys = new String[]{"from", "to"};
         } else if ("spawn_subagent".equals(name)) {
             keys = new String[]{"task"};
+        } else if ("task".equals(name)) {
+            keys = new String[]{"action", "description", "prompt", "command", "id"};
         } else if ("restore_checkpoint".equals(name)) {
             keys = new String[]{"id"};
         } else if ("clipboard_write".equals(name)) {

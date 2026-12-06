@@ -13,7 +13,7 @@ body:
     attributes:
       label: CRLM version
       description: App version and build variant
-      placeholder: "1.3.6 (149), Offline"
+      placeholder: "1.3.7 (150), Offline"
     validations:
       required: true
   - type: input

@@ -1359,6 +1359,14 @@
     "No text found on interface": "界面上未找到文本",
     "I need your answer.": "需要你回答",
     "Estimated from tokens sent to the model. Old tool output is omitted without deleting saved messages.": "按发送给模型的 token 估算；旧工具输出会自动省略，不会删除已保存的消息。",
-    "Soft budget 24 rounds; hard ceiling 48 rounds or 20 minutes.": "软预算 24 轮；硬上限 48 轮或 20 分钟。"
+    "Soft budget 24 rounds; hard ceiling 48 rounds or 20 minutes.": "软预算 24 轮；硬上限 48 轮或 20 分钟。",
+    "Plan Mode": "计划模式",
+    "Read-only planning: inspect and research, but no writes, commands, installs or device changes until you exit plan mode.": "只读规划：可以检查和研究，但在退出计划模式前禁止写入、执行命令、安装或改动设备。",
+    "Plan mode is active: read-only analysis and planning. Writing files, running commands, installing and device actions are blocked until plan_mode(action=\"exit\").": "计划模式已开启：只读分析与规划；在调用 plan_mode(action=\"exit\") 前，写入文件、执行命令、安装和设备操作都会被阻止。",
+    "Plan mode exited; automatic approval is active again.": "计划模式已退出，自动批准恢复。",
+    "Background Task": "后台任务",
+    "Preflight Check": "预检",
+    "Plan mode entered": "已进入计划模式",
+    "Plan mode exited": "已退出计划模式"
   }
 }

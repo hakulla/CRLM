@@ -8,6 +8,7 @@ final class Conversation {
     static final String APPROVAL_AUTO = "auto";
     static final String APPROVAL_ASK = "ask";
     static final String APPROVAL_READONLY = "readonly";
+    static final String APPROVAL_PLAN = "plan";
     static final String PREPROCESS_OFF = "off";
     static final String PREPROCESS_RULES = "rules";
     static final String PREPROCESS_MODEL = "model";
@@ -288,7 +289,7 @@ final class Conversation {
     }
 
     private void validateModes() {
-        if (!java.util.Arrays.asList(APPROVAL_AUTO, APPROVAL_ASK, APPROVAL_READONLY).contains(approvalMode)
+        if (!java.util.Arrays.asList(APPROVAL_AUTO, APPROVAL_ASK, APPROVAL_READONLY, APPROVAL_PLAN).contains(approvalMode)
                 || !java.util.Arrays.asList(PREPROCESS_OFF, PREPROCESS_RULES, PREPROCESS_MODEL).contains(preprocessMode)
                 || !java.util.Arrays.asList(SOURCE_CLOUD, SOURCE_LOCAL).contains(modelSource)
                 || !java.util.Arrays.asList(AppPrefs.THINKING_OFF, AppPrefs.THINKING_AUTO, AppPrefs.THINKING_ON).contains(thinking))

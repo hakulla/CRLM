@@ -69,6 +69,7 @@ final class HookManager {
     private final List<Hook> preHooks = new ArrayList<>();
     private final List<Hook> postHooks = new ArrayList<>();
     private final List<Hook> stopHooks = new ArrayList<>();
+    private final List<Hook> promptHooks = new ArrayList<>();
 
     private HookManager(Context context, Workspace workspace, String error) {
         this.context = context;
@@ -106,7 +107,10 @@ final class HookManager {
         }
         long defaultTimeout = clampSeconds(json.optLong("timeout_s", 5L)) * 1000L;
         HookManager manager = new HookManager(context, workspace, null);
-        String invalid = manager.parse("pre_tool_use", json.optJSONArray("pre_tool_use"), defaultTimeout);
+        String invalid = manager.parse("user_prompt_submit", json.optJSONArray("user_prompt_submit"), defaultTimeout);
+        if (invalid == null) {
+            invalid = manager.parse("pre_tool_use", json.optJSONArray("pre_tool_use"), defaultTimeout);
+        }
         if (invalid == null) {
             invalid = manager.parse("post_tool_use", json.optJSONArray("post_tool_use"), defaultTimeout);
         }
@@ -114,6 +118,7 @@ final class HookManager {
             invalid = manager.parse("stop", json.optJSONArray("stop"), defaultTimeout);
         }
         if (invalid != null) {
+            manager.promptHooks.clear();
             manager.preHooks.clear();
             manager.postHooks.clear();
             manager.stopHooks.clear();
@@ -151,7 +156,9 @@ final class HookManager {
                 return "hooks.json It's... " + event + "[" + i + "] Missing command";
             }
             Hook hook = new Hook(command, timeout, tools);
-            if ("pre_tool_use".equals(event)) {
+            if ("user_prompt_submit".equals(event)) {
+                promptHooks.add(hook);
+            } else if ("pre_tool_use".equals(event)) {
                 preHooks.add(hook);
             } else if ("post_tool_use".equals(event)) {
                 postHooks.add(hook);
@@ -160,6 +167,54 @@ final class HookManager {
             }
         }
         return null;
+    }
+
+    PreResult beforeUserPrompt(String prompt, String goal, int step,
+                               String runId, String conversationId) {
+        String current = prompt == null ? "" : prompt;
+        if (promptHooks.isEmpty()) return PreResult.allow(new JSONObject());
+        for (Hook hook : promptHooks) {
+            JSONObject input = new JSONObject();
+            try {
+                input.put("event", "user_prompt_submit");
+                input.put("prompt", current);
+                input.put("workspace", workspace.root().getAbsolutePath());
+                input.put("conversation", conversationId == null ? "" : conversationId);
+                input.put("run_id", runId == null ? "" : runId);
+                input.put("goal", goal == null ? "" : cut(goal, 1000));
+                input.put("step", step);
+            } catch (Exception ignored) {
+            }
+            HookRunner.Result result = HookRunner.run(context, workspace,
+                    hook.command, input.toString(), hook.timeoutMs);
+            if (result.timedOut) {
+                return PreResult.deny("prompt Hook timeout (" + (hook.timeoutMs / 1000L) + "s)");
+            }
+            if (result.exitCode != 0) {
+                return PreResult.deny("prompt Hook exit " + result.exitCode + ": "
+                        + firstLine(result.stderr.isEmpty() ? result.stdout : result.stderr));
+            }
+            String out = result.stdout.trim();
+            if (out.isEmpty()) continue;
+            JSONObject response = null;
+            try {
+                response = ToolRegistry.parseObject(out);
+            } catch (Exception ignored) {
+            }
+            if (response == null) continue;
+            if ("deny".equalsIgnoreCase(response.optString("decision", ""))
+                    || response.optBoolean("deny", false)) {
+                return PreResult.deny(response.optString("reason", "Prompt rejected by hook"));
+            }
+            String replacement = response.optString("prompt", "");
+            if (!replacement.isEmpty()) current = replacement;
+        }
+        JSONObject result = new JSONObject();
+        try {
+            result.put("prompt", current);
+        } catch (Exception ignored) {
+        }
+        return PreResult.allow(result);
     }
 
     PreResult beforeTool(String tool, JSONObject args, String goal, int step,

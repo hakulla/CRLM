@@ -28,9 +28,13 @@ public final class ToolPolicy {
         return verdict(mode, call.effects, approved);
     }
     private static String verdict(String mode, int effects, boolean approved) {
-        if (!"auto".equals(mode) && !"ask".equals(mode) && !"readonly".equals(mode))
+        if (!"auto".equals(mode) && !"ask".equals(mode) && !"readonly".equals(mode)
+                && !"plan".equals(mode))
             return "BLOCKED: Unknown approval mode";
         if ((effects & UNKNOWN) != 0) return "BLOCKED: Unknown side effects";
+        if ("plan".equals(mode)
+                && (effects & (WRITE | PROCESS | SENSITIVE | DEVICE | INSTALL | UNKNOWN)) != 0)
+            return "BLOCKED: Plan mode is read-only; exit plan mode before changing files, running commands, installing or operating the device";
         if ("readonly".equals(mode) && restricted(effects)) return "BLOCKED: Current Session is Read-only";
         if ("ask".equals(mode) && restricted(effects) && !approved) return "ASK";
         return null;

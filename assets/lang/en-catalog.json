@@ -1343,5 +1343,13 @@
  "No text found on interface",
  "I need your answer.",
  "Estimated from tokens sent to the model. Old tool output is omitted without deleting saved messages.",
- "Soft budget 24 rounds; hard ceiling 48 rounds or 20 minutes."
+ "Soft budget 24 rounds; hard ceiling 48 rounds or 20 minutes.",
+ "Plan Mode",
+ "Read-only planning: inspect and research, but no writes, commands, installs or device changes until you exit plan mode.",
+ "Plan mode is active: read-only analysis and planning. Writing files, running commands, installing and device actions are blocked until plan_mode(action=\"exit\").",
+ "Plan mode exited; automatic approval is active again.",
+ "Background Task",
+ "Preflight Check",
+ "Plan mode entered",
+ "Plan mode exited"
 ]
