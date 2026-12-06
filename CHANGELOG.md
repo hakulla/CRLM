@@ -31,6 +31,11 @@ application releases.
 - Project instruction discovery (AGENTS.md / CLAUDE.md) and query-scoped relevant memory/knowledge.
 - `user_prompt_submit` hooks and optional cost estimates from `.agent/pricing.json`.
 
+### Fixed
+
+- Path/command policy denials now report `Policy blocked` instead of `Permission denied`, so the
+  failure policy does not ask the user for an authorization they cannot grant.
+
 ### Changed
 
 - Tool results and plan-mode system entries now surface the new readiness/permission/task guidance.

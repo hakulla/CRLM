@@ -93,14 +93,14 @@ final class PermissionRules {
         if (path.isEmpty() || CONFIG_PATH.equals(path)) return null;
         String baseName = path.substring(path.lastIndexOf('/') + 1);
         if (builtInSensitive(path, baseName)) {
-            return "Permission denied: " + rawPath + " is a protected credential/key path.";
+            return "Policy blocked: " + rawPath + " is a protected credential/key path.";
         }
         if (!enabled) return null;
         if (!pathAllow.isEmpty() && !matchesAny(pathAllow, path)) {
-            return "Permission denied by path allowlist: " + rawPath;
+            return "Policy blocked by path allowlist: " + rawPath;
         }
         if (matchesAny(pathDeny, path)) {
-            return "Permission denied by path deny rule: " + rawPath;
+            return "Policy blocked by path deny rule: " + rawPath;
         }
         return null;
     }
@@ -116,15 +116,15 @@ final class PermissionRules {
                 || lower.matches(".*rm\\s+-rf\\s+/(\\s|$).*")
                 || lower.matches(".*mkfs(\\s|$).*")
                 || lower.matches(".*dd\\s+if=.*of=/dev/.*")) {
-            return "Permission denied: command touches a protected credential/destructive path.";
+            return "Policy blocked: command touches a protected credential/destructive path.";
         }
         if (!enabled) return null;
         if (!commandAllow.isEmpty() && !matchesAny(commandAllow, lower)) {
-            return "Permission denied by command allowlist.";
+            return "Policy blocked by command allowlist.";
         }
         for (String pattern : commandDeny) {
             if (glob(pattern.toLowerCase(Locale.ROOT), lower)) {
-                return "Permission denied by command rule: " + pattern;
+                return "Policy blocked by command rule: " + pattern;
             }
         }
         return null;
